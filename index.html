@@ -1,0 +1,718 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>3D Viewer — Telegram Mini App</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://esm.sh/three@0.170.0",
+    "three/addons/": "https://esm.sh/three@0.170.0/examples/jsm/",
+    "@vercel/blob/client": "https://esm.sh/@vercel/blob@0.27.3/client"
+  }
+}
+</script>
+<style>
+  :root {
+    --bg: #0f1116;
+    --panel: rgba(20, 24, 33, 0.78);
+    --panel-strong: rgba(24, 29, 40, 0.94);
+    --border: rgba(255, 255, 255, 0.11);
+    --text: #f3f5f8;
+    --text2: #9aa4b2;
+    --accent: #3b9eff;
+    --accent2: #2478e5;
+    --ok: #38d39f;
+    --err: #ff6b6b;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    touch-action: none; user-select: none;
+  }
+  #viewport { position: fixed; inset: 0; width: 100%; height: 100%; }
+  #viewport canvas { display: block; width: 100%; height: 100%; }
+
+  /* Top info bar */
+  .topbar {
+    position: fixed; top: max(12px, env(safe-area-inset-top)); left: 12px; right: 12px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    pointer-events: none; z-index: 10;
+  }
+  .badge {
+    pointer-events: auto;
+    display: flex; align-items: center; gap: 8px;
+    background: var(--panel); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    border: 1px solid var(--border); border-radius: 12px;
+    padding: 8px 12px; max-width: calc(100% - 96px);
+  }
+  .badge .title {
+    font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .badge .sub { font-size: 11px; color: var(--text2); }
+  .icon-btn {
+    pointer-events: auto;
+    width: 38px; height: 38px; border-radius: 11px;
+    background: var(--panel); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    border: 1px solid var(--border); color: var(--text);
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer; font-size: 16px; transition: background .15s, border-color .15s, transform .1s;
+  }
+  .icon-btn:active { transform: scale(0.93); }
+  .icon-btn.active { border-color: var(--accent); background: rgba(59, 158, 255, 0.22); }
+
+  /* Right quick tools */
+  .side-tools {
+    position: fixed; right: 12px; top: 50%; transform: translateY(-50%);
+    display: flex; flex-direction: column; gap: 8px; z-index: 10;
+  }
+
+  /* Bottom dock */
+  .dock {
+    position: fixed; left: 12px; right: 12px; bottom: max(14px, env(safe-area-inset-bottom));
+    display: flex; flex-direction: column; gap: 8px; z-index: 10;
+    pointer-events: none;
+  }
+  .anim-bar {
+    pointer-events: auto;
+    display: none; align-items: center; gap: 8px;
+    background: var(--panel); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    border: 1px solid var(--border); border-radius: 12px; padding: 6px 10px;
+  }
+  .anim-bar.show { display: flex; }
+  .anim-bar select {
+    flex: 1; background: transparent; color: var(--text); border: none; outline: none;
+    font-size: 13px; font-family: inherit;
+  }
+  .anim-bar select option { background: #181d28; color: #f3f5f8; }
+
+  .actions {
+    pointer-events: auto;
+    display: flex; gap: 8px;
+  }
+  .btn {
+    flex: 1; min-height: 48px; padding: 0 14px; border-radius: 13px;
+    border: 1px solid var(--border); background: var(--panel-strong);
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    color: var(--text); font-size: 14px; font-weight: 600; font-family: inherit;
+    display: flex; align-items: center; justify-content: center; gap: 7px;
+    cursor: pointer; transition: opacity .15s, transform .1s;
+  }
+  .btn:active { transform: scale(0.97); }
+  .btn:disabled { opacity: 0.45; cursor: default; transform: none; }
+  .btn.primary {
+    background: linear-gradient(180deg, var(--accent), var(--accent2));
+    border-color: rgba(255,255,255,0.2);
+    box-shadow: 0 6px 20px rgba(36, 120, 229, 0.35);
+  }
+
+  /* Overlay loader / toast */
+  .loader {
+    position: fixed; inset: 0; background: rgba(10, 12, 18, 0.65);
+    backdrop-filter: blur(6px); display: none;
+    flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+    z-index: 30; text-align: center; padding: 24px;
+  }
+  .loader.show { display: flex; }
+  .spinner {
+    width: 38px; height: 38px; border-radius: 50%;
+    border: 3px solid rgba(255,255,255,0.15); border-top-color: var(--accent);
+    animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .loader-text { font-size: 14px; color: var(--text); max-width: 280px; line-height: 1.4; }
+
+  .toast {
+    position: fixed; top: max(64px, calc(env(safe-area-inset-top) + 52px)); left: 50%;
+    transform: translateX(-50%) translateY(-10px);
+    background: var(--panel-strong); border: 1px solid var(--border);
+    border-radius: 10px; padding: 9px 14px; font-size: 13px; color: var(--text);
+    opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s;
+    z-index: 40; max-width: calc(100% - 32px); text-align: center;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .toast.ok { border-color: rgba(56, 211, 159, 0.5); }
+  .toast.err { border-color: rgba(255, 107, 107, 0.55); }
+
+  /* Drag-and-drop hint */
+  .drop-overlay {
+    position: fixed; inset: 12px; border: 2px dashed var(--accent); border-radius: 18px;
+    background: rgba(15, 22, 36, 0.78); display: none;
+    align-items: center; justify-content: center; font-size: 16px; font-weight: 600;
+    z-index: 25; pointer-events: none;
+  }
+  .drop-overlay.show { display: flex; }
+
+  #file-input { display: none; }
+</style>
+</head>
+<body>
+<div id="viewport"></div>
+
+<div class="topbar">
+  <div class="badge">
+    <div>
+      <div class="title" id="model-title">3D Viewer</div>
+      <div class="sub" id="model-sub">GLB · GLTF · OBJ · FBX · STL</div>
+    </div>
+  </div>
+  <button class="icon-btn" id="btn-reset" title="Сбросить камеру">⌖</button>
+</div>
+
+<div class="side-tools">
+  <button class="icon-btn active" id="btn-spin" title="Авто-вращение">⟳</button>
+  <button class="icon-btn active" id="btn-grid" title="Сетка пола">⊞</button>
+  <button class="icon-btn" id="btn-wire" title="Каркас (Wireframe)">◇</button>
+  <button class="icon-btn" id="btn-theme" title="Сменить фон">◐</button>
+</div>
+
+<div class="dock">
+  <div class="anim-bar" id="anim-bar">
+    <button class="icon-btn" id="btn-play" style="width:32px;height:32px;font-size:13px;" title="Пауза / Плей">❚❚</button>
+    <select id="anim-select"></select>
+  </div>
+  <div class="actions">
+    <button class="btn" id="btn-upload">📁 Загрузить 3D</button>
+    <button class="btn primary" id="btn-share" disabled>📤 Отправить в чат</button>
+  </div>
+</div>
+
+<input type="file" id="file-input" accept=".glb,.gltf,.obj,.fbx,.stl">
+
+<div class="loader" id="loader">
+  <div class="spinner"></div>
+  <div class="loader-text" id="loader-text">Загрузка модели…</div>
+</div>
+<div class="toast" id="toast"></div>
+<div class="drop-overlay" id="drop-overlay">Отпустите файл (.glb / .obj / .fbx / .stl)</div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
+import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
+import { FBXLoader } from "three/addons/loaders/FBXLoader.js";
+import { STLLoader } from "three/addons/loaders/STLLoader.js";
+import { upload } from "@vercel/blob/client";
+
+// ---- Telegram WebApp init ----
+const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+if (tg) {
+  tg.ready();
+  tg.expand();
+  try { tg.setHeaderColor("#0f1116"); tg.setBackgroundColor("#0f1116"); } catch {}
+}
+const tgUser = tg && tg.initDataUnsafe ? tg.initDataUnsafe.user : null;
+
+function haptic(kind = "light") {
+  if (!tg || !tg.HapticFeedback) return;
+  try {
+    if (kind === "ok") tg.HapticFeedback.notificationOccurred("success");
+    else if (kind === "err") tg.HapticFeedback.notificationOccurred("error");
+    else tg.HapticFeedback.impactOccurred(kind);
+  } catch {}
+}
+
+// ---- UI refs ----
+const viewport = document.getElementById("viewport");
+const elTitle = document.getElementById("model-title");
+const elSub = document.getElementById("model-sub");
+const elLoader = document.getElementById("loader");
+const elLoaderText = document.getElementById("loader-text");
+const elToast = document.getElementById("toast");
+const elDrop = document.getElementById("drop-overlay");
+const elFileInput = document.getElementById("file-input");
+const btnUpload = document.getElementById("btn-upload");
+const btnShare = document.getElementById("btn-share");
+const btnReset = document.getElementById("btn-reset");
+const btnSpin = document.getElementById("btn-spin");
+const btnGrid = document.getElementById("btn-grid");
+const btnWire = document.getElementById("btn-wire");
+const btnTheme = document.getElementById("btn-theme");
+const animBar = document.getElementById("anim-bar");
+const animSelect = document.getElementById("anim-select");
+const btnPlay = document.getElementById("btn-play");
+
+let toastTimer = null;
+function showToast(msg, kind = "") {
+  elToast.textContent = msg;
+  elToast.className = "toast show" + (kind ? " " + kind : "");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { elToast.className = "toast"; }, 3200);
+}
+function setLoading(show, text = "Загрузка…") {
+  elLoaderText.textContent = text;
+  elLoader.classList.toggle("show", show);
+}
+
+// ---- Three.js Scene ----
+const renderer = new THREE.WebGLRenderer({
+  antialias: true,
+  alpha: false,
+  preserveDrawingBuffer: true, // required for instant canvas preview capture
+  powerPreference: "high-performance",
+});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+viewport.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const BG_THEMES = [
+  { bg: 0x0f1116, grid1: 0x2c3344, grid2: 0x1b202b },
+  { bg: 0x242830, grid1: 0x454e60, grid2: 0x313846 },
+  { bg: 0xe6e9ef, grid1: 0xb0b8c5, grid2: 0xd0d6e0 },
+];
+let bgIdx = 0;
+scene.background = new THREE.Color(BG_THEMES[0].bg);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.01, 2000);
+camera.position.set(2.4, 1.8, 3.2);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.07;
+controls.autoRotate = true;
+controls.autoRotateSpeed = 1.6;
+controls.maxDistance = 120;
+controls.minDistance = 0.2;
+
+// Pause auto-rotate when user starts dragging manually
+controls.addEventListener("start", () => {
+  if (controls.autoRotate) {
+    controls.autoRotate = false;
+    btnSpin.classList.remove("active");
+  }
+});
+
+// Studio lights
+const dirLight = new THREE.DirectionalLight(0xffffff, 1.8);
+dirLight.position.set(5, 8, 6);
+scene.add(dirLight);
+const fillLight = new THREE.DirectionalLight(0xb8d4ff, 0.75);
+fillLight.position.set(-6, 3, -4);
+scene.add(fillLight);
+
+let grid = new THREE.GridHelper(10, 20, BG_THEMES[0].grid1, BG_THEMES[0].grid2);
+scene.add(grid);
+
+// Loaders
+const dracoLoader = new DRACOLoader();
+dracoLoader.setDecoderPath("https://www.gstatic.com/draco/versioned/decoders/1.5.7/");
+const gltfLoader = new GLTFLoader();
+gltfLoader.setDRACOLoader(dracoLoader);
+const objLoader = new OBJLoader();
+const fbxLoader = new FBXLoader();
+const stlLoader = new STLLoader();
+
+// State
+let currentRoot = null;
+let mixer = null;
+let animClips = [];
+let currentAction = null;
+let animPlaying = true;
+let wireframeOn = false;
+let defaultCamPos = new THREE.Vector3(2.4, 1.8, 3.2);
+let defaultTarget = new THREE.Vector3(0, 0.5, 0);
+
+// Current loaded file / cloud state
+let currentFile = null;      // File object when uploaded locally
+let currentModelName = "";
+let currentExt = "";
+let savedCloud = null;       // { id, modelUrl, previewUrl, name }
+
+function clearCurrentModel() {
+  if (mixer) { mixer.stopAllAction(); mixer = null; }
+  animClips = [];
+  currentAction = null;
+  animBar.classList.remove("show");
+  if (currentRoot) {
+    scene.remove(currentRoot);
+    currentRoot.traverse((obj) => {
+      if (obj.isMesh) {
+        obj.geometry && obj.geometry.dispose();
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        mats.forEach((m) => m && m.dispose());
+      }
+    });
+    currentRoot = null;
+  }
+}
+
+function fitAndAttach(object, animations = []) {
+  clearCurrentModel();
+
+  const box = new THREE.Box3().setFromObject(object);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  const maxDim = Math.max(size.x, size.y, size.z) || 1;
+  const scale = 2.4 / maxDim;
+
+  object.scale.multiplyScalar(scale);
+  object.position.sub(center.multiplyScalar(scale));
+  // Place bottom of bounding box cleanly on y = 0 grid
+  const boxAfter = new THREE.Box3().setFromObject(object);
+  object.position.y -= boxAfter.min.y;
+
+  const finalBox = new THREE.Box3().setFromObject(object);
+  const finalCenter = finalBox.getCenter(new THREE.Vector3());
+  const finalSize = finalBox.getSize(new THREE.Vector3());
+  const radius = Math.max(finalSize.length() * 0.5, 0.6);
+
+  currentRoot = object;
+  scene.add(currentRoot);
+  applyWireframe(wireframeOn);
+
+  defaultTarget.copy(finalCenter);
+  defaultCamPos.set(
+    finalCenter.x + radius * 1.45,
+    finalCenter.y + radius * 0.75,
+    finalCenter.z + radius * 1.75
+  );
+  resetCamera();
+
+  // Setup GLB/FBX animations if present
+  if (animations && animations.length > 0) {
+    mixer = new THREE.AnimationMixer(currentRoot);
+    animClips = animations;
+    animSelect.innerHTML = "";
+    animations.forEach((clip, idx) => {
+      const opt = document.createElement("option");
+      opt.value = String(idx);
+      opt.textContent = clip.name || `Анимация ${idx + 1}`;
+      animSelect.appendChild(opt);
+    });
+    playClip(0);
+    animBar.classList.add("show");
+  }
+}
+
+function playClip(idx) {
+  if (!mixer || !animClips[idx]) return;
+  if (currentAction) currentAction.stop();
+  currentAction = mixer.clipAction(animClips[idx]);
+  currentAction.reset().play();
+  animPlaying = true;
+  btnPlay.textContent = "❚❚";
+}
+
+function resetCamera() {
+  camera.position.copy(defaultCamPos);
+  controls.target.copy(defaultTarget);
+  controls.update();
+}
+
+function applyWireframe(on) {
+  wireframeOn = on;
+  btnWire.classList.toggle("active", on);
+  if (!currentRoot) return;
+  currentRoot.traverse((obj) => {
+    if (obj.isMesh && obj.material) {
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      mats.forEach((m) => { if ("wireframe" in m) m.wireframe = on; });
+    }
+  });
+}
+
+function loadDemoModel() {
+  const group = new THREE.Group();
+  const geo = new THREE.TorusKnotGeometry(0.75, 0.24, 180, 32);
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0x3b9eff, metalness: 0.65, roughness: 0.22,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  group.add(mesh);
+  fitAndAttach(group);
+  elTitle.textContent = "Демо-модель";
+  elSub.textContent = "Нажми «Загрузить 3D», чтобы открыть свою";
+  btnShare.disabled = true;
+}
+
+async function loadFromUrl(url, ext, displayName) {
+  setLoading(true, `Загружаю ${displayName}…`);
+  try {
+    const cleanExt = (ext || "glb").toLowerCase();
+    let root, animations = [];
+    if (cleanExt === "glb" || cleanExt === "gltf") {
+      const gltf = await gltfLoader.loadAsync(url);
+      root = gltf.scene;
+      animations = gltf.animations || [];
+    } else if (cleanExt === "obj") {
+      root = await objLoader.loadAsync(url);
+    } else if (cleanExt === "fbx") {
+      root = await fbxLoader.loadAsync(url);
+      animations = root.animations || [];
+    } else if (cleanExt === "stl") {
+      const geo = await stlLoader.loadAsync(url);
+      geo.computeVertexNormals();
+      const mat = new THREE.MeshStandardMaterial({ color: 0xc8d2e0, metalness: 0.25, roughness: 0.45 });
+      root = new THREE.Mesh(geo, mat);
+    } else {
+      throw new Error(`Формат .${cleanExt} не поддерживается`);
+    }
+    fitAndAttach(root, animations);
+    elTitle.textContent = displayName;
+    elSub.textContent = `.${cleanExt.toUpperCase()} · покрути и нажми «Отправить в чат»`;
+    btnShare.disabled = false;
+    haptic("ok");
+  } catch (err) {
+    console.error(err);
+    showToast("Ошибка загрузки 3D: " + (err.message || err), "err");
+    haptic("err");
+  } finally {
+    setLoading(false);
+  }
+}
+
+async function handleLocalFile(file) {
+  if (!file) return;
+  const parts = file.name.split(".");
+  const ext = (parts.length > 1 ? parts.pop() : "").toLowerCase();
+  if (!["glb", "gltf", "obj", "fbx", "stl"].includes(ext)) {
+    showToast("Поддерживаются GLB, GLTF, OBJ, FBX, STL", "err");
+    return;
+  }
+  if (file.size > 50 * 1024 * 1024) {
+    showToast("Файл больше 50 МБ — сожми модель для отправки в Telegram", "err");
+    return;
+  }
+  const objectUrl = URL.createObjectURL(file);
+  currentFile = file;
+  currentModelName = file.name.replace(/\.[^.]+$/, "");
+  currentExt = ext;
+  savedCloud = null;
+  await loadFromUrl(objectUrl, ext, currentModelName);
+  URL.revokeObjectURL(objectUrl);
+}
+
+function capturePreviewBlob() {
+  // Render a crisp frame right before capture
+  renderer.render(scene, camera);
+  const src = renderer.domElement;
+  const out = document.createElement("canvas");
+  const targetW = 960;
+  const targetH = Math.max(480, Math.round((src.height / Math.max(1, src.width)) * targetW));
+  out.width = targetW;
+  out.height = targetH;
+  const ctx = out.getContext("2d");
+  ctx.drawImage(src, 0, 0, targetW, targetH);
+  return new Promise((resolve) => out.toBlob((blob) => resolve(blob), "image/jpeg", 0.86));
+}
+
+async function shareCurrentModel() {
+  if (!currentFile && !savedCloud) {
+    showToast("Сначала загрузи 3D-модель", "err");
+    return;
+  }
+  btnShare.disabled = true;
+  haptic("medium");
+  try {
+    // 1. Always capture a fresh preview of the user's current chosen camera angle!
+    setLoading(true, "Делаю превью текущего ракурса…");
+    const previewBlob = await capturePreviewBlob();
+    const stamp = Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
+
+    let modelUrl = savedCloud ? savedCloud.modelUrl : "";
+    let previewUrl = "";
+
+    // 2. Upload preview image to Vercel Blob
+    setLoading(true, "Загружаю превью в облако…");
+    const prevUp = await upload(`previews/${stamp}.jpg`, previewBlob, {
+      access: "public",
+      handleUploadUrl: "/api/upload",
+    });
+    previewUrl = prevUp.url;
+
+    // 3. Upload 3D model file if not uploaded yet
+    if (!modelUrl) {
+      setLoading(true, `Загружаю модель (${(currentFile.size / 1048576).toFixed(1)} МБ)…`);
+      const modUp = await upload(`models/${stamp}.${currentExt}`, currentFile, {
+        access: "public",
+        handleUploadUrl: "/api/upload",
+      });
+      modelUrl = modUp.url;
+    }
+
+    // 4. Save metadata JSON -> short modelId
+    setLoading(true, "Создаю карточку для Telegram…");
+    const metaResp = await fetch("/api/model", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: currentModelName || "3D-модель",
+        ext: currentExt || "glb",
+        modelUrl,
+        previewUrl,
+        author: tgUser && tgUser.first_name ? tgUser.first_name : "",
+      }),
+    });
+    const metaData = await metaResp.json();
+    if (!metaData.ok) {
+      throw new Error(metaData.hint || metaData.error || "Не удалось сохранить метаданные");
+    }
+    savedCloud = { id: metaData.id, modelUrl, previewUrl, name: currentModelName };
+
+    // 5. Try native Telegram shareMessage (photo preview + "Open in 3D" button!)
+    if (tg && tgUser && tgUser.id && typeof tg.shareMessage === "function") {
+      const shareResp = await fetch("/api/share", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userId: tgUser.id,
+          modelId: metaData.id,
+          name: currentModelName || "3D-модель",
+          previewUrl,
+        }),
+      });
+      const shareData = await shareResp.json();
+      setLoading(false);
+
+      if (shareData.ok && shareData.preparedId) {
+        tg.shareMessage(shareData.preparedId, (sent) => {
+          if (sent) {
+            showToast("Превью модели отправлено в чат!", "ok");
+            haptic("ok");
+          }
+        });
+        return;
+      }
+      // Fallback to standard Telegram share URL if Bot API returned an error
+      if (shareData.openUrl) {
+        tg.openTelegramLink(
+          `https://t.me/share/url?url=${encodeURIComponent(shareData.openUrl)}&text=${encodeURIComponent("🧊 Покрути мою 3D-модель: " + currentModelName)}`
+        );
+        return;
+      }
+      throw new Error(shareData.hint || shareData.description || "Ошибка Telegram share");
+    }
+
+    // Fallback when opened in a regular browser outside Telegram
+    const directUrl = `${location.origin}${location.pathname}?m=${encodeURIComponent(metaData.id)}`;
+    setLoading(false);
+    try {
+      await navigator.clipboard.writeText(directUrl);
+      showToast("Ссылка на 3D-модель скопирована в буфер!", "ok");
+    } catch {
+      prompt("Ссылка на 3D-модель:", directUrl);
+    }
+  } catch (err) {
+    console.error(err);
+    setLoading(false);
+    showToast(err.message || "Не удалось отправить модель", "err");
+    haptic("err");
+  } finally {
+    btnShare.disabled = false;
+  }
+}
+
+async function openModelById(id) {
+  setLoading(true, "Загружаю 3D-модель из чата…");
+  try {
+    const resp = await fetch(`/api/model?id=${encodeURIComponent(id)}`);
+    const data = await resp.json();
+    if (!data.ok || !data.model) throw new Error("Модель не найдена");
+    const m = data.model;
+    currentFile = null;
+    currentModelName = m.name || "3D-модель";
+    currentExt = m.ext || "glb";
+    savedCloud = { id: m.id, modelUrl: m.modelUrl, previewUrl: m.previewUrl, name: currentModelName };
+    await loadFromUrl(m.modelUrl, m.ext, currentModelName);
+    elSub.textContent = m.author ? `Загрузил: ${m.author} · покрути в 3D` : "Покрути модель в 3D";
+  } catch (err) {
+    setLoading(false);
+    showToast("Не удалось открыть модель: " + (err.message || err), "err");
+    loadDemoModel();
+  }
+}
+
+// ---- Events ----
+btnUpload.addEventListener("click", () => { haptic(); elFileInput.click(); });
+elFileInput.addEventListener("change", (e) => {
+  const f = e.target.files && e.target.files[0];
+  e.target.value = "";
+  if (f) handleLocalFile(f);
+});
+btnShare.addEventListener("click", shareCurrentModel);
+btnReset.addEventListener("click", () => { haptic(); resetCamera(); });
+btnSpin.addEventListener("click", () => {
+  haptic();
+  controls.autoRotate = !controls.autoRotate;
+  btnSpin.classList.toggle("active", controls.autoRotate);
+});
+btnGrid.addEventListener("click", () => {
+  haptic();
+  grid.visible = !grid.visible;
+  btnGrid.classList.toggle("active", grid.visible);
+});
+btnWire.addEventListener("click", () => { haptic(); applyWireframe(!wireframeOn); });
+btnTheme.addEventListener("click", () => {
+  haptic();
+  bgIdx = (bgIdx + 1) % BG_THEMES.length;
+  const t = BG_THEMES[bgIdx];
+  scene.background = new THREE.Color(t.bg);
+  const wasVis = grid.visible;
+  scene.remove(grid);
+  grid = new THREE.GridHelper(10, 20, t.grid1, t.grid2);
+  grid.visible = wasVis;
+  scene.add(grid);
+});
+animSelect.addEventListener("change", () => playClip(Number(animSelect.value)));
+btnPlay.addEventListener("click", () => {
+  if (!currentAction) return;
+  animPlaying = !animPlaying;
+  currentAction.paused = !animPlaying;
+  btnPlay.textContent = animPlaying ? "❚❚" : "▶";
+});
+
+// Drag & Drop support on desktop
+window.addEventListener("dragover", (e) => { e.preventDefault(); elDrop.classList.add("show"); });
+window.addEventListener("dragleave", (e) => { if (!e.relatedTarget) elDrop.classList.remove("show"); });
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  elDrop.classList.remove("show");
+  const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (f) handleLocalFile(f);
+});
+
+window.addEventListener("resize", () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// Render loop
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = clock.getDelta();
+  if (mixer && animPlaying) mixer.update(dt);
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+
+// ---- Startup: open shared model via Telegram startapp or ?m= ----
+const startParam =
+  (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) ||
+  new URLSearchParams(location.search).get("m") ||
+  new URLSearchParams(location.search).get("tgWebAppStartParam");
+
+if (startParam) {
+  openModelById(startParam);
+} else {
+  loadDemoModel();
+}
+</script>
+</body>
+</html>
