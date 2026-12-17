@@ -374,11 +374,13 @@ function fitAndAttach(object, animations = []) {
   scene.add(currentRoot);
   applyWireframe(wireframeOn);
 
+  const aspect = Math.max(0.45, Math.min(1, camera.aspect));
+  const distFactor = 1 / aspect;
   defaultTarget.copy(finalCenter);
   defaultCamPos.set(
-    finalCenter.x + radius * 1.45,
-    finalCenter.y + radius * 0.75,
-    finalCenter.z + radius * 1.75
+    finalCenter.x + radius * 1.45 * distFactor,
+    finalCenter.y + radius * 0.75 * distFactor,
+    finalCenter.z + radius * 1.75 * distFactor
   );
   resetCamera();
 
